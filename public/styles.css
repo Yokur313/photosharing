@@ -93,7 +93,7 @@ th,td{padding:10px;border-bottom:1px solid var(--border)}
 /* Modal */
 .modal{position:fixed;inset:0;display:block;z-index:1000}
 .modal[hidden]{display:none}
-.modal-backdrop{position:fixed;inset:0;background:rgba(6,6,8,.95);cursor:default}
+.modal-backdrop{position:fixed;inset:0;background:rgba(6,6,8,.95);cursor:default;touch-action:pinch-zoom}
 /* No card background/padding here: the photo sits directly on the backdrop in both the
    fit-to-screen and zoomed states, so toggling zoom doesn't change its surrounding frame. */
 .modal-content{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);max-width:90vw;max-height:90vh;z-index:1001}

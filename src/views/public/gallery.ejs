@@ -70,6 +70,8 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
   var GAP = 8;
   var entries = [];
   var ratios = [];
+  var viewable = []; // items the preview can show (photos + videos), in gallery order, for swiping
+  var currentIndex = -1;
   var committed = 0;
   var layoutWidth = 0;
   var hasVideos = false;
@@ -200,6 +202,7 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
   }
 
   function createTile(item) {
+    if (item.isImage || item.isVideo) viewable.push(item);
     var label = document.createElement('label');
     label.className = 'tile';
     if (item.name) label.setAttribute('aria-label', item.name);
@@ -288,6 +291,10 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
   function openPreview(item) {
     var e = modalEls();
     if (!e.m || !e.im) return;
+    currentIndex = viewable.indexOf(item);
+    e.im.style.transform = '';
+    e.im.style.transition = '';
+    preloadNeighbours();
     resetZoom(e.m); // always open fitted-to-screen, not left in a prior zoom state
     if (e.err) e.err.hidden = true;
     if (item.isVideo && e.vid) {
@@ -337,6 +344,46 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
     if (e.err) e.err.hidden = true;
     document.body.style.overflow = '';
   }
+  // Previous/next photo. Only neighbouring photos are preloaded (videos load when shown).
+  function preloadNeighbours() {
+    [currentIndex - 1, currentIndex + 1].forEach(function (i) {
+      var it = viewable[i];
+      if (it && !it.isVideo && it.url) { var pre = new Image(); pre.src = it.url; }
+    });
+  }
+  function canStep(dir) {
+    var j = currentIndex + dir;
+    return currentIndex >= 0 && j >= 0 && j < viewable.length;
+  }
+  function step(dir) {
+    var e = modalEls();
+    if (!e.m || e.m.hidden || !canStep(dir)) return false;
+    openPreview(viewable[currentIndex + dir]);
+    // slide the new photo in from the side it comes from
+    var el = viewable[currentIndex].isVideo ? e.vid : e.im;
+    if (el) {
+      el.style.transition = 'none';
+      el.style.transform = 'translateX(' + (dir * 48) + 'px)';
+      el.style.opacity = '0.4';
+      requestAnimationFrame(function () {
+        el.style.transition = 'transform .18s ease-out, opacity .18s ease-out';
+        el.style.transform = '';
+        el.style.opacity = '';
+      });
+    }
+    return true;
+  }
+  // A horizontal swipe is: mostly sideways, and either long or quick (a flick).
+  function isSwipe(dx, dy, ms) {
+    var adx = Math.abs(dx);
+    if (adx < Math.abs(dy) * 1.3) return false;
+    return adx > Math.max(60, window.innerWidth * 0.18) || (adx > 30 && adx / Math.max(1, ms) > 0.5);
+  }
+  // Pinch-zoomed page (browser zoom on phones): one-finger moves are for looking around, not swiping.
+  function pageIsPinchZoomed() {
+    return !!(window.visualViewport && window.visualViewport.scale > 1.01);
+  }
+
   // Toggle between fit-to-screen and full resolution, centering on the clicked point.
   function toggleZoom(e, m, im) {
     if (m.classList.contains('zoomed')) { resetZoom(m); return; }
@@ -358,10 +405,14 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
   function bindDragToPan(m, img) {
     var DRAG_THRESHOLD = 6; // px of movement before a tap becomes a drag
     var drag = null;
+    var pointers = new Set(); // >1 finger down = pinch, never a swipe
     img.draggable = false; // stop the browser's native "ghost image" drag, which otherwise wins over our pan
     img.addEventListener('pointerdown', function (e) {
       if (e.button != null && e.button > 0) return; // ignore right/middle mouse button
+      pointers.add(e.pointerId);
+      if (pointers.size > 1) { cancelSwipe(); drag = null; return; }
       drag = {
+        t: Date.now(),
         id: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
@@ -383,20 +434,37 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
       if (m.classList.contains('zoomed')) {
         m.scrollLeft = drag.scrollLeft - dx;
         m.scrollTop = drag.scrollTop - dy;
+      } else if (!pageIsPinchZoomed()) {
+        // fitted photo: it follows the finger sideways (with resistance at the first/last photo)
+        var edge = !canStep(dx < 0 ? 1 : -1);
+        img.style.transition = 'none';
+        img.style.transform = 'translateX(' + (edge ? dx / 4 : dx) + 'px)';
       }
     });
+    function cancelSwipe() {
+      if (!img.style.transform) return;
+      img.style.transition = 'transform .18s ease-out';
+      img.style.transform = '';
+    }
     function endDrag(e) {
+      pointers.delete(e.pointerId);
       if (!drag || e.pointerId !== drag.id) return;
-      var wasDrag = drag.moved;
+      var d = drag;
       img.classList.remove('dragging');
       drag = null;
-      if (!wasDrag) toggleZoom(e, m, img);
+      if (!d.moved) { toggleZoom(e, m, img); return; }
+      if (m.classList.contains('zoomed') || pageIsPinchZoomed()) return;
+      var dx = e.clientX - d.startX;
+      var dy = e.clientY - d.startY;
+      if (!(isSwipe(dx, dy, Date.now() - d.t) && step(dx < 0 ? 1 : -1))) cancelSwipe();
     }
     img.addEventListener('pointerup', endDrag);
     img.addEventListener('pointercancel', function (e) {
+      pointers.delete(e.pointerId);
       if (!drag || e.pointerId !== drag.id) return;
       img.classList.remove('dragging');
       drag = null;
+      cancelSwipe();
     });
     // The pointerup above already handled the tap; swallow the click browsers fire afterward
     // so it doesn't re-toggle zoom or bubble up to the backdrop's close handler.
@@ -405,11 +473,38 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
   (function bindModal(){
     var m = document.getElementById('preview-modal');
     if (!m) return;
-    m.querySelector('.modal-backdrop').addEventListener('click', closePreview);
+    var backdrop = m.querySelector('.modal-backdrop');
+    // Swiping on the dark background (e.g. around a video) also changes photo; a tap still closes.
+    var bd = null;
+    var swallowClick = false;
+    backdrop.addEventListener('pointerdown', function (e) {
+      swallowClick = false; // touch swipes fire no click, so don't let the flag leak into the next tap
+      bd = (bd || e.button > 0) ? null : { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+    });
+    backdrop.addEventListener('pointerup', function (e) {
+      if (!bd || e.pointerId !== bd.id) return;
+      var dx = e.clientX - bd.x;
+      var dy = e.clientY - bd.y;
+      var moved = Math.hypot(dx, dy) > 10;
+      var ok = !m.classList.contains('zoomed') && !pageIsPinchZoomed() && isSwipe(dx, dy, Date.now() - bd.t);
+      bd = null;
+      if (moved) swallowClick = true; // a drag is never a "tap to close"
+      if (ok) step(dx < 0 ? 1 : -1);
+    });
+    backdrop.addEventListener('pointercancel', function () { bd = null; });
+    backdrop.addEventListener('click', function () {
+      if (swallowClick) { swallowClick = false; return; }
+      closePreview();
+    });
     m.querySelector('.modal-close').addEventListener('click', closePreview);
     var img = m.querySelector('img');
     if (img) bindDragToPan(m, img);
-    document.addEventListener('keydown', function(e){ if (e.key === 'Escape' && !m.hidden) closePreview(); });
+    document.addEventListener('keydown', function(e){
+      if (m.hidden) return;
+      if (e.key === 'Escape') closePreview();
+      else if (e.key === 'ArrowRight' && step(1)) e.preventDefault();
+      else if (e.key === 'ArrowLeft' && step(-1)) e.preventDefault();
+    });
   })();
 
   function updateSelectionUi() {
