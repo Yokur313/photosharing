@@ -1,5 +1,5 @@
-:root{--bg:#ffffff;--card:#ffffff;--text:#111111;--muted:#6b7280;--accent:#0f172a;--danger:#ef4444;--border:#e5e7eb}
-[data-theme="dark"]{--bg:#0b0f14;--card:#0b0f14;--text:#e5e7eb;--muted:#9aa3af;--accent:#e5e7eb;--danger:#f87171;--border:#1f2937}
+:root{--bg:#ffffff;--card:#ffffff;--text:#111111;--muted:#6b7280;--accent:#0f172a;--danger:#ef4444;--border:#e5e7eb;--hover:#f0f4ff;--drop:#eef3ff;--alert-bg:#fff1f1;--alert-border:#ffd1d1;--alert-text:#b40000}
+[data-theme="dark"]{--bg:#0b0f14;--card:#0b0f14;--text:#e5e7eb;--muted:#9aa3af;--accent:#e5e7eb;--danger:#f87171;--border:#1f2937;--hover:#172033;--drop:#16213a;--alert-bg:#2a1214;--alert-border:#5b1d22;--alert-text:#fca5a5}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,sans-serif}
 .container{max-width:1080px;margin:0 auto;padding:24px}
@@ -34,7 +34,7 @@ input,select{background:var(--bg);color:var(--text);border:1px solid var(--borde
 button{background:var(--text);border:1px solid var(--text);color:var(--bg);padding:8px 12px;border-radius:8px;cursor:pointer}
 button.secondary{background:transparent;color:var(--text);border:1px solid var(--border)}
 button.secondary:hover{border-color:var(--text)}
-.alert{background:#fff1f1;border:1px solid #ffd1d1;color:#b40000;padding:10px 12px;border-radius:10px}
+.alert{background:var(--alert-bg);border:1px solid var(--alert-border);color:var(--alert-text);padding:10px 12px;border-radius:10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px}
 /* Share gallery: justified rows in reading order. A row is only added once every photo in it has a known
    aspect ratio (set inline by the page), so rows already on screen never move. */
@@ -60,7 +60,7 @@ button.secondary:hover{border-color:var(--text)}
 .tile img{display:block;width:100%;height:100%;object-fit:cover;transition:transform .2s ease}
 .tile:hover img{transform:scale(1.02)}
 /* selection checkbox bottom-right */
-.tile input.sel{position:absolute;bottom:8px;right:8px;opacity:.35;transform:scale(1.15);background:rgba(255,255,255,.7);backdrop-filter:saturate(1.2) blur(2px)}
+.tile input.sel{position:absolute;z-index:2;bottom:8px;right:8px;opacity:.35;transform:scale(1.15);background:rgba(255,255,255,.7);backdrop-filter:saturate(1.2) blur(2px)}
 .tile:hover input.sel{opacity:1}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 table{width:100%;border-collapse:collapse}
@@ -83,12 +83,12 @@ th,td{padding:10px;border-bottom:1px solid var(--border)}
 .od-thumb-pending{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:8px;border:1px dashed var(--border);font-size:13px;font-weight:600}
 .od-list-head{background:var(--bg);color:var(--muted);padding:12px 16px;border-bottom:1px solid var(--border)}
 .od-list-body .od-row{padding:12px 16px;border-bottom:1px solid var(--border)}
-.od-row.folder:hover,.od-row.file:hover{background:#f0f4ff}
+.od-row.folder:hover,.od-row.file:hover{background:var(--hover)}
 .od-col.actions{display:flex;gap:8px;align-items:center;justify-content:flex-end}
 .od-actions-row{display:flex;gap:8px;align-items:center;justify-content:flex-end}
 .link{background:none;border:none;color:#8fb0ff;cursor:pointer;padding:0}
 .od-dropzone{border:2px dashed var(--border);border-radius:16px;padding:8px}
-.od-dropzone.dragover{background:#eef3ff}
+.od-dropzone.dragover{background:var(--drop)}
 
 /* Modal */
 .modal{position:fixed;inset:0;display:block;z-index:1000}
@@ -102,8 +102,11 @@ th,td{padding:10px;border-bottom:1px solid var(--border)}
 /* Zoomed: the modal becomes the scroll container and the image shows at natural size.
    position:relative (not static!) keeps z-index effective — a statically-positioned element
    ignores z-index entirely, which let the backdrop paint (and hit-test) on top of the photo. */
-.modal.zoomed{overflow:auto}
-.modal.zoomed .modal-content{position:relative;transform:none;margin:auto;max-width:none;max-height:none;width:max-content}
+/* flex + margin:auto centres a photo smaller than the screen and, unlike justify/align-content:center,
+   never pushes a larger one out of reach of the scrollbars. top/left must be reset too: left at 50% they
+   shove the photo to the bottom-right once the centring transform is removed. */
+.modal.zoomed{overflow:auto;display:flex}
+.modal.zoomed .modal-content{position:relative;top:auto;left:auto;transform:none;margin:auto;max-width:none;max-height:none;width:max-content}
 .modal.zoomed .modal-content img{max-width:none;max-height:none;cursor:zoom-out}
 .modal.zoomed .modal-content img.dragging{cursor:grabbing}
 

@@ -182,6 +182,8 @@
   function resetZoom(modal){
     if (!modal) return;
     modal.classList.remove('zoomed');
+    const zim = document.getElementById('preview-image');
+    if (zim) zim.style.width = '';
     modal.scrollTop = 0;
     modal.scrollLeft = 0;
   }
@@ -231,6 +233,9 @@
     const fx = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
     const fy = rect.height ? (e.clientY - rect.top) / rect.height : 0.5;
     els.modal.classList.add('zoomed');
+    // A low-resolution photo is already at (or above) natural size when fitted: zoom to twice that instead.
+    const im = els.image;
+    if (im.naturalWidth && im.naturalWidth < rect.width * 1.5) im.style.width = Math.round(rect.width * 2) + 'px';
     requestAnimationFrame(() => {
       const full = els.image.getBoundingClientRect(); // natural size now
       els.modal.scrollLeft = Math.max(0, fx * full.width - els.modal.clientWidth / 2);

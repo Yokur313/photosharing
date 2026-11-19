@@ -263,6 +263,8 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
   function resetZoom(m) {
     if (!m) return;
     m.classList.remove('zoomed');
+    var zim = document.getElementById('preview-image');
+    if (zim) zim.style.width = '';
     m.scrollTop = 0;
     m.scrollLeft = 0;
   }
@@ -342,6 +344,9 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
     var fx = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
     var fy = rect.height ? (e.clientY - rect.top) / rect.height : 0.5;
     m.classList.add('zoomed');
+    // A low-resolution photo is already shown at (or above) its natural size when fitted, so natural size
+    // would not enlarge it: zoom it to twice the fitted size instead.
+    if (im.naturalWidth && im.naturalWidth < rect.width * 1.5) im.style.width = Math.round(rect.width * 2) + 'px';
     requestAnimationFrame(function () {
       var full = im.getBoundingClientRect(); // natural size now
       m.scrollLeft = Math.max(0, fx * full.width - m.clientWidth / 2);
