@@ -516,7 +516,7 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
       if (!files.length) return;
       var box = document.getElementById('share-upload-progress');
       import('/public/upload-flow.js').then(function (flow) {
-        return flow.runUploads({
+        var run = flow.runUploads({
           base: '/s/' + encodeURIComponent(shareId) + '/uploads',
           files: files,
           ui: {
@@ -526,6 +526,10 @@ import { formatDuration, formatBytes } from '/public/upload-core.js';
             lockEls: [upBtn, libIn, camIn]
           }
         });
+        // queued: choosing more files adds them to the running upload
+        if (libIn) libIn.value = '';
+        if (camIn) camIn.value = '';
+        return run;
       }).catch(function () {
         if (box) { box.hidden = false; var d = box.querySelector('.detail'); if (d) d.textContent = 'Could not start the upload — please refresh and try again.'; }
       });

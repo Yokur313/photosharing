@@ -32,7 +32,9 @@
     if (!files || !files.length) return;
     const list = Array.from(files);
     import('/public/upload-flow.js').then(flow => {
-      return flow.runUploads({ base: '/admin/uploads', prefix: currentPrefix(), files: list, ui: uploadUi() });
+      const run = flow.runUploads({ base: '/admin/uploads', prefix: currentPrefix(), files: list, ui: uploadUi() });
+      if (fileInput) fileInput.value = ''; // queued: picking more files adds them to the running upload
+      return run;
     }).catch(() => {
       if (uploadForm && fileInput && fileInput.files && fileInput.files.length) uploadForm.submit();
       else alert('Could not start the upload — please refresh and try again.');
