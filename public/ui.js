@@ -6,7 +6,8 @@
   function getPreviewEls(){
     return {
       modal: document.getElementById('preview-modal'),
-      image: document.getElementById('preview-image')
+      image: document.getElementById('preview-image'),
+      video: document.getElementById('preview-video')
     };
   }
 
@@ -15,37 +16,55 @@
     return el ? el.value : '';
   }
 
+  function uploadUi(){
+    const z = document.getElementById('od-upload-progress');
+    return {
+      progressEl: z,
+      barEl: z && z.querySelector('.bar'),
+      detailEl: z && z.querySelector('.detail'),
+      lockEls: [fileInput, uploadForm && uploadForm.querySelector('button[type="submit"]'), document.getElementById('od-make-previews')]
+    };
+  }
+
+  // Direct-to-storage upload (large files, videos + previews). Falls back to the plain multer form if the
+  // module cannot be loaded.
   function uploadFiles(files){
     if (!files || !files.length) return;
-    const formData = new FormData();
-    formData.append('prefix', currentPrefix());
-    Array.from(files).forEach(f => formData.append('photos', f));
-    const z = document.getElementById('od-upload-progress');
-    const bar = z && z.querySelector('.bar');
-    const det = z && z.querySelector('.detail');
-    if (z) z.hidden = false;
-    if (bar) bar.style.width = '0%';
-    if (det) det.textContent = 'Uploading…';
-    if (window.uploadWithProgress) {
-      window.uploadWithProgress({
-        url: '/admin/upload',
-        method: 'POST',
-        body: formData,
-        onProgress: function(p){
-          if (bar) bar.style.width = p.percent + '%';
-          if (det && window.uploadFormatBytes) det.textContent = p.percent + '% · ' + window.uploadFormatBytes(p.loaded) + ' / ' + window.uploadFormatBytes(p.total) + ' · ' + p.speedLabel;
-        },
-        onDone: function(xhr){
-          if (xhr.status >= 200 && xhr.status < 400) window.location.reload();
-          else if (det) det.textContent = 'Error (' + xhr.status + ')';
-        },
-        onFail: function(){ if (det) det.textContent = 'Network error'; }
-      });
-      return;
-    }
-    fetch('/admin/upload', { method: 'POST', body: formData })
-      .then(() => window.location.reload())
-      .catch(() => window.location.reload());
+    const list = Array.from(files);
+    import('/public/upload-flow.js').then(flow => {
+      return flow.runUploads({ base: '/admin/uploads', prefix: currentPrefix(), files: list, ui: uploadUi() });
+    }).catch(() => {
+      if (uploadForm && fileInput && fileInput.files && fileInput.files.length) uploadForm.submit();
+      else alert('Could not start the upload — please refresh and try again.');
+    });
+  }
+
+  async function signedUrl(key){
+    const r = await fetch(`/admin/sign?key=${encodeURIComponent(key)}`, { credentials: 'same-origin' });
+    if (!r.ok) throw new Error('Could not sign link');
+    const j = await r.json();
+    return j.url;
+  }
+
+  function makePreviews(videos){
+    if (!videos || !videos.length) return;
+    import('/public/upload-flow.js').then(flow => {
+      return flow.runPreviewJobs({ base: '/admin/uploads', prefix: currentPrefix(), videos, getUrl: signedUrl, ui: uploadUi() });
+    }).catch(() => alert('Could not start preview creation — please refresh and try again.'));
+  }
+
+  document.querySelectorAll('.od-make-preview').forEach(btn => {
+    btn.addEventListener('click', () => {
+      makePreviews([{ key: btn.getAttribute('data-key'), size: Number(btn.getAttribute('data-size')) || 0, name: btn.getAttribute('data-name') }]);
+    });
+  });
+  const makeAllBtn = document.getElementById('od-make-previews');
+  if (makeAllBtn) {
+    makeAllBtn.addEventListener('click', () => {
+      let videos = [];
+      try { videos = JSON.parse(makeAllBtn.getAttribute('data-videos') || '[]'); } catch(_) {}
+      makePreviews(videos);
+    });
   }
 
   if (dropzone) {
@@ -65,10 +84,14 @@
   }
 
   if (fileInput && uploadForm) {
+    uploadForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!fileInput.files || !fileInput.files.length) return;
+      uploadFiles(fileInput.files);
+    });
     fileInput.addEventListener('change', () => {
       if (!fileInput.files || !fileInput.files.length) return;
-      if (uploadForm.requestSubmit) uploadForm.requestSubmit();
-      else uploadForm.submit();
+      uploadFiles(fileInput.files);
     });
   }
 
@@ -160,12 +183,30 @@
     modal.scrollTop = 0;
     modal.scrollLeft = 0;
   }
-  function openPreview(url){
+  function unloadVideo(v){
+    if (!v) return;
+    try { v.pause(); } catch(_) {}
+    v.removeAttribute('src');
+    v.load(); // drops the connection so it stops using bandwidth
+  }
+  function openPreview(url, isVideo){
     if (!url) return;
     const els = getPreviewEls();
     if (!els.modal || !els.image) return;
     resetZoom(els.modal); // always open fitted-to-screen, not left in a prior zoom state
-    els.image.src = url;
+    if (isVideo && els.video) {
+      els.image.hidden = true;
+      els.image.removeAttribute('src');
+      els.video.hidden = false;
+      els.video.src = url;
+      const p = els.video.play();
+      if (p && p.catch) p.catch(() => {});
+    } else {
+      unloadVideo(els.video);
+      if (els.video) els.video.hidden = true;
+      els.image.hidden = false;
+      els.image.src = url;
+    }
     els.modal.hidden = false;
     document.body.style.overflow = 'hidden';
   }
@@ -175,6 +216,8 @@
     els.modal.hidden = true;
     resetZoom(els.modal);
     els.image.src = '';
+    unloadVideo(els.video);
+    if (els.video) els.video.hidden = true;
     document.body.style.overflow = '';
   }
   // Toggle between fit-to-screen and full resolution, centering on the clicked point.
@@ -204,7 +247,7 @@
           btn.setAttribute('data-url', url);
         } catch(_) {}
       }
-      openPreview(url);
+      openPreview(url, btn.getAttribute('data-video') === '1');
     });
   });
   (function(){

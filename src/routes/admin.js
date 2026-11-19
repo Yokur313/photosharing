@@ -8,8 +8,11 @@ import {
   signGetUrl,
   createFolder,
   deleteFolderRecursive,
-  isThumbnailCacheKey,
+  isManagedKey,
+  isVideoKey,
+  headObject,
 } from '../s3.js';
+import { loadDerivedIndex, derivedFor, webCopyKey, posterKey } from '../derived.js';
 import { listSharesAsync, createShareAsync, deleteShareAsync, getLatestShareForFolderPrefix } from '../shareStore.js';
 import { requireAdmin } from '../middleware/auth.js';
 import { warmShareCard } from '../lib/shareCard.js';
@@ -53,7 +56,50 @@ function thumbListPrefixForShareRoot(shareRoot) {
 function isAppMetadataKey(k) {
   const normalized = (k || '').replace(/^\//, '');
   if (normalized === '__app_metadata__' || normalized.startsWith('__app_metadata__/')) return true;
-  return isThumbnailCacheKey(k);
+  return isManagedKey(k);
+}
+
+/**
+ * Existing derived objects (web copy + poster) for a video, found via one listing of its .derived folder.
+ * Returns { webKey, posterKey, durationMs } (any may be undefined). Throws if the listing fails.
+ */
+async function findDerived(videoKey, size) {
+  const slash = videoKey.lastIndexOf('/');
+  const index = await loadDerivedIndex(slash === -1 ? '' : videoKey.slice(0, slash + 1));
+  return derivedFor(index, videoKey, size) || {};
+}
+
+async function deleteDerivedFor(key) {
+  try {
+    const head = await headObject(key);
+    if (!head) return;
+    const d = await findDerived(key, head.size);
+    for (const k of [d.webKey, d.posterKey]) if (k) await deleteObject(k);
+  } catch (e) {
+    console.warn('derived cleanup failed for', key, e && e.message);
+  }
+}
+
+/** Copy previews to the derived keys of the new location; returns old derived keys that were copied. */
+async function copyDerivedFor(fromKey, toKey) {
+  try {
+    const head = await headObject(fromKey);
+    if (!head) return [];
+    const d = await findDerived(fromKey, head.size);
+    const old = [];
+    if (d.webKey) {
+      await copyObject(d.webKey, webCopyKey(toKey, head.size));
+      old.push(d.webKey);
+    }
+    if (d.posterKey) {
+      await copyObject(d.posterKey, posterKey(toKey, head.size, d.durationMs));
+      old.push(d.posterKey);
+    }
+    return old;
+  } catch (e) {
+    console.warn('derived copy failed for', fromKey, e && e.message);
+    return [];
+  }
 }
 
 function formatSize(bytes) {
@@ -109,6 +155,14 @@ export function createAdminRouter(upload) {
         }
       }
       const { width: tw, maxH: tmh, fitMode: tfit } = SHARE_GALLERY_THUMB_CACHE;
+      let derivedIndex = null;
+      if (fileEntriesRaw.some((fe) => isVideoKey(fe.key))) {
+        try {
+          derivedIndex = await loadDerivedIndex(prefix);
+        } catch (e) {
+          console.warn('derived listing failed for', prefix, e && e.message);
+        }
+      }
       const fileEntries = [];
       for (const fe of fileEntriesRaw) {
         let thumbPreviewUrl = null;
@@ -126,11 +180,25 @@ export function createAdminRouter(upload) {
             thumbPending = true;
           }
         }
+        const extra = {};
+        if (isVideoKey(fe.key)) {
+          const d = derivedIndex ? derivedFor(derivedIndex, fe.key, fe.size) : null;
+          extra.isVideo = true;
+          extra.hasWebCopy = Boolean(d && d.webKey);
+          extra.posterUrl = null;
+          if (d && d.posterKey) {
+            try {
+              extra.posterUrl = await signGetUrl(d.posterKey, 3600);
+            } catch {
+              extra.posterUrl = null;
+            }
+          }
+        }
         try {
           const url = await signGetUrl(fe.key, 3600);
-          fileEntries.push({ ...fe, url, thumbPreviewUrl, thumbPending });
+          fileEntries.push({ ...fe, ...extra, url, thumbPreviewUrl, thumbPending });
         } catch {
-          fileEntries.push({ ...fe, url: null, thumbPreviewUrl, thumbPending });
+          fileEntries.push({ ...fe, ...extra, url: null, thumbPreviewUrl, thumbPending });
         }
       }
       const entries = [...folderEntries, ...fileEntries];
@@ -169,6 +237,8 @@ export function createAdminRouter(upload) {
       return res.status(403).send('Cannot delete application metadata from this UI');
     }
     try {
+      const wasVideo = isVideoKey(key);
+      if (wasVideo) await deleteDerivedFor(key); // needs the original's size, so before the original goes
       await deleteObject(key);
       const parent = key.includes('/') ? key.slice(0, key.lastIndexOf('/')) : '';
       res.redirect(`/admin?prefix=${encodeURIComponent(parent)}`);
@@ -186,7 +256,15 @@ export function createAdminRouter(upload) {
       const fileName = fromKey.split('/').pop();
       const toKey = joinKey(toFolder, fileName);
       await copyObject(fromKey, toKey);
+      const oldDerived = isVideoKey(fromKey) ? await copyDerivedFor(fromKey, toKey) : [];
       await deleteObject(fromKey);
+      for (const k of oldDerived) {
+        try {
+          await deleteObject(k);
+        } catch (e) {
+          console.warn('derived delete after move failed', k, e && e.message);
+        }
+      }
       res.redirect(`/admin?prefix=${encodeURIComponent(toFolder)}`);
     } catch {
       res.status(500).send('Move failed');

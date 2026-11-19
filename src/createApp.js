@@ -1,4 +1,5 @@
 import path from 'path';
+import { createRequire } from 'module';
 import express from 'express';
 import session from 'express-session';
 import cookieParser from 'cookie-parser';
@@ -6,12 +7,60 @@ import cors from 'cors';
 import multer from 'multer';
 import expressLayouts from 'express-ejs-layouts';
 import { corsOriginList } from './lib/corsOrigins.js';
-import { sessionSecret } from './middleware/auth.js';
+import { sessionSecret, requireAdmin } from './middleware/auth.js';
 import { authRoutes } from './routes/auth.js';
 import { createAdminRouter } from './routes/admin.js';
 import { apiRoutes } from './routes/api.js';
+import { createUploadRouter, normalizeFolder } from './routes/uploads.js';
 import { createPublicShareRouter, renderShareGallery } from './routes/publicShares.js';
 import { getShareByIdAsync } from './shareStore.js';
+
+const require = createRequire(import.meta.url);
+
+function mediabunnyBundlePath() {
+  // The package's exports map hides package.json, so locate its folder from the resolved entry point.
+  let dir = path.join(process.cwd(), 'node_modules', 'mediabunny');
+  try {
+    const entry = require.resolve('mediabunny');
+    const marker = `${path.sep}mediabunny${path.sep}`;
+    const i = entry.lastIndexOf(marker);
+    if (i !== -1) dir = entry.slice(0, i + marker.length - 1);
+  } catch {
+    /* fall back to ./node_modules */
+  }
+  return path.join(dir, 'dist', 'bundles', 'mediabunny.min.mjs');
+}
+
+function resolveAdminUploadFolder(req, res) {
+  const folder = normalizeFolder(req.body && req.body.prefix);
+  if (folder === null) {
+    res.status(400).json({ error: 'invalid_prefix' });
+    return null;
+  }
+  return { folder, allowOverwrite: true };
+}
+
+async function resolveGuestUploadFolder(req, res) {
+  const share = await getShareByIdAsync(req.params.id);
+  if (!share) {
+    res.status(404).json({ error: 'not_found' });
+    return null;
+  }
+  if (share.passwordHash && !req.session[`share:${share.id}:ok`]) {
+    res.status(403).json({ error: 'password_required' });
+    return null;
+  }
+  if (!share.editable) {
+    res.status(403).json({ error: 'uploads_disabled' });
+    return null;
+  }
+  const folder = normalizeFolder(share.folderKey);
+  if (folder === null) {
+    res.status(403).json({ error: 'uploads_disabled' });
+    return null;
+  }
+  return { folder, allowOverwrite: false };
+}
 import { encodeShareId, decodeShareId } from './lib/shortId.js';
 
 export function createApp() {
@@ -25,6 +74,12 @@ export function createApp() {
     const code = encodeShareId(id);
     return code ? `/${code}` : `/s/${id}`;
   };
+  app.get('/public/vendor/mediabunny.mjs', (req, res) => {
+    res.set({ 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=604800' });
+    res.sendFile(mediabunnyBundlePath(), (err) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  });
   app.use('/public', express.static(path.join(process.cwd(), 'public')));
   const viewerDir = path.join(process.cwd(), 'public', 'viewer');
   // Avoid 301 /viewer ↔ /viewer/ loops behind some proxies; serve index without redirects.
@@ -48,7 +103,9 @@ export function createApp() {
     })
   );
   app.use(express.urlencoded({ extended: true }));
-  app.use(express.json());
+  // The upload API parses its own JSON (a 1 MB limit for large multipart part lists).
+  const jsonParser = express.json();
+  app.use((req, res, next) => (/^\/(admin|s\/[^/]+)\/uploads\//.test(req.path) ? next() : jsonParser(req, res, next)));
   app.use(cookieParser());
 
   app.use(
@@ -73,6 +130,8 @@ export function createApp() {
   });
 
   app.use(authRoutes);
+  app.use('/admin/uploads', requireAdmin, createUploadRouter({ resolveFolder: resolveAdminUploadFolder }));
+  app.use('/s/:id/uploads', createUploadRouter({ resolveFolder: resolveGuestUploadFolder }));
   app.use('/admin', createAdminRouter(upload));
   app.use('/api', apiRoutes);
   app.use('/s', createPublicShareRouter(upload));

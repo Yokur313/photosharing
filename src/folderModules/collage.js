@@ -1,6 +1,6 @@
 import { GetObjectCommand } from '@aws-sdk/client-s3';
 import sharp from 'sharp';
-import { listPrefix, putObject, joinKey, getS3, getEnvConfig, isThumbnailCacheKey } from '../s3.js';
+import { listPrefix, putObject, joinKey, getS3, getEnvConfig, isManagedKey } from '../s3.js';
 import { userError } from './index.js';
 
 // Only these count as collage input. Mirrors the admin IMAGE_EXT but stays local
@@ -81,7 +81,7 @@ async function run({ prefix }) {
   const { files } = await listPrefix(folderPrefix);
   const candidates = (files || [])
     .filter((f) => f.key && !f.key.endsWith('/'))
-    .filter((f) => !isThumbnailCacheKey(f.key))
+    .filter((f) => !isManagedKey(f.key))
     .map((f) => ({ key: f.key, name: baseName(f.key) }))
     .filter((f) => IMAGE_EXT.test(f.name))
     .filter((f) => !COLLAGE_NAME_RE.test(f.name)) // ignore collages we made before

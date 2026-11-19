@@ -11,6 +11,7 @@ import {
   getS3,
   isNotFoundError,
   isThumbnailCacheKey,
+  isManagedKey,
   isImageKey,
 } from '../s3.js';
 import { getShareByIdAsync, verifySharePassword } from '../shareStore.js';
@@ -136,12 +137,12 @@ export function createPublicShareRouter(upload) {
         const normalized = selected
           .filter((k) => typeof k === 'string' && k.trim().length > 0)
           .map((k) => (k.startsWith(base) ? k : base + k.replace(/^\/+/, '')));
-        const valid = normalized.filter((k) => k.startsWith(base));
+        const valid = normalized.filter((k) => k.startsWith(base) && !isManagedKey(k));
         if (valid.length === 0) return res.status(400).send('Invalid files');
         const uniq = Array.from(new Set(valid));
         objects = uniq.map((k) => ({ Key: k }));
       } else {
-        objects = (await listAllRecursive(folderKey)).filter((o) => o.Key && !isThumbnailCacheKey(o.Key));
+        objects = (await listAllRecursive(folderKey)).filter((o) => o.Key && !isManagedKey(o.Key));
       }
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader(
@@ -198,7 +199,7 @@ export function createPublicShareRouter(upload) {
     const base = share.folderKey.replace(/\/?$/, '/');
     const validKeys = keys
       .filter((k) => typeof k === 'string' && k.startsWith(base))
-      .filter((k) => !isThumbnailCacheKey(k));
+      .filter((k) => !isManagedKey(k));
     if (validKeys.length === 0) return res.status(400).send('Invalid files');
     try {
       res.setHeader('Content-Type', 'application/zip');

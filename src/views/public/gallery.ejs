@@ -12,22 +12,22 @@
       <button id="download-all" class="secondary" type="button">Download all</button>
     </div>
   </div>
-  <p class="muted" id="gallery-status">Loading photos…</p>
+  <p class="muted" id="gallery-status">Loading photos and videos…</p>
   <div id="photo-grid"></div>
   <div id="gallery-sentinel" class="muted" style="text-align:center;padding:16px;min-height:24px"></div>
 
   <% if (share.editable) { %>
   <hr />
   <div id="share-upload-wrap">
-    <p class="muted" style="margin-top:0">Add photos (library or camera on phone)</p>
+    <p class="muted" style="margin-top:0">Add photos or videos (library or camera on phone)</p>
     <form id="share-upload-form" class="row" method="post" action="/s/<%= share.id %>/upload" enctype="multipart/form-data" data-with-credentials="true" style="flex-wrap:wrap;align-items:flex-end">
       <label class="muted" style="display:flex;flex-direction:column;gap:6px;font-size:13px">
-        From library
-        <input type="file" id="share-photos-lib" name="photos" multiple accept="image/*,.heic,.heif" />
+        Add photos or videos
+        <input type="file" id="share-photos-lib" name="photos" multiple accept="image/*,video/*,.heic,.heif,.mov,.mp4" />
       </label>
       <label class="muted" style="display:flex;flex-direction:column;gap:6px;font-size:13px">
-        Take photo
-        <input type="file" id="share-photos-cam" name="photos" accept="image/*" capture="environment" />
+        Take photo or video
+        <input type="file" id="share-photos-cam" name="photos" accept="image/*,video/*" capture="environment" />
       </label>
       <button type="submit" id="share-upload-btn">Upload</button>
     </form>
@@ -44,12 +44,15 @@
   <div class="modal-content">
     <button type="button" class="modal-close">✕</button>
     <img id="preview-image" alt="preview" />
+    <video id="preview-video" controls playsinline autoplay preload="metadata" hidden></video>
+    <p id="preview-video-error" class="modal-note" hidden>This video can't play in your browser — download it instead.</p>
+    <a id="preview-download" class="modal-download" href="#" hidden></a>
   </div>
 </div>
 
-<script src="/public/upload-progress.js"></script>
 <script type="module">
 import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layout.js';
+import { formatDuration, formatBytes } from '/public/upload-core.js';
 
 (function(){
   var shareId = <%- JSON.stringify(share.id) %>;
@@ -69,6 +72,7 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
   var ratios = [];
   var committed = 0;
   var layoutWidth = 0;
+  var hasVideos = false;
 
   var MAX_THUMB_INFLIGHT = 5;
   var thumbInflight = 0;
@@ -132,7 +136,7 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
     queueThumbJob(function (release) {
       entry.img.onload = function () { markLoaded(entry); release(); };
       entry.img.onerror = function () { markFailed(entry); release(); };
-      entry.img.src = thumbUrl(key) + '&ts=' + Date.now();
+      entry.img.src = entry.posterUrl ? entry.posterUrl : thumbUrl(key) + '&ts=' + Date.now();
     });
   }
 
@@ -179,6 +183,21 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
   }
 
   var FILE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v4h4"/></svg>';
+  var PLAY_ICON_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+
+  function addVideoDecor(a, item) {
+    var badge = document.createElement('span');
+    badge.className = 'play-badge';
+    badge.innerHTML = PLAY_ICON_SVG;
+    a.appendChild(badge);
+    var d = formatDuration(item.durationMs);
+    if (d) {
+      var chip = document.createElement('span');
+      chip.className = 'duration-chip';
+      chip.textContent = d;
+      a.appendChild(chip);
+    }
+  }
 
   function createTile(item) {
     var label = document.createElement('label');
@@ -195,13 +214,23 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
     var thumb = document.createElement('div');
     label.appendChild(cb);
     label.appendChild(a);
+    var isVideo = !!item.isVideo;
+    if (isVideo) hasVideos = true;
 
-    if (!item.isImage) {
-      // Videos and other non-image files: no thumbnail fetch (the server won't generate one
-      // either), just an icon + extension; clicking opens/downloads the file normally.
+    if (!item.isImage && !(isVideo && item.posterUrl)) {
+      // Other files, and videos without a poster: no thumbnail fetch (the server won't generate one
+      // either), just an icon + label; videos still open in the modal.
       thumb.className = 'thumb thumb-file';
-      var ext = (item.name || '').split('.').pop() || 'file';
-      thumb.innerHTML = FILE_ICON_SVG + '<span class="thumb-file-ext">' + ext + '</span>';
+      if (isVideo) {
+        thumb.innerHTML = PLAY_ICON_SVG + '<span class="thumb-file-ext">Video</span>';
+        var dur = formatDuration(item.durationMs);
+        if (dur) thumb.innerHTML += '<span class="thumb-file-ext">' + dur + '</span>';
+        a.addEventListener('click', function(ev){ ev.preventDefault(); openPreview(item); });
+      } else {
+        var ext = (item.name || '').split('.').pop() || 'file';
+        thumb.innerHTML = FILE_ICON_SVG + '<span class="thumb-file-ext"></span>';
+        thumb.querySelector('.thumb-file-ext').textContent = ext;
+      }
       a.appendChild(thumb);
       entries.push({ index: entries.length, el: label, thumb: thumb, img: null });
       ratios.push(1); // fixed square-ish ratio; there's no image to measure
@@ -215,9 +244,10 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
     img.decoding = 'async';
     thumb.appendChild(img);
     a.appendChild(thumb);
-    a.addEventListener('click', function(ev){ ev.preventDefault(); openPreview(item.url); });
+    if (isVideo) addVideoDecor(a, item);
+    a.addEventListener('click', function(ev){ ev.preventDefault(); openPreview(item); });
 
-    var entry = { index: entries.length, el: label, thumb: thumb, img: img };
+    var entry = { index: entries.length, el: label, thumb: thumb, img: img, posterUrl: isVideo ? item.posterUrl : null };
     entries.push(entry);
     ratios.push(null);
 
@@ -227,7 +257,7 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
     label.setAttribute('tabindex', '0');
     label.addEventListener('focusin', retry);
 
-    loadThumb(entry, thumbUrl(item.key));
+    loadThumb(entry, isVideo ? item.posterUrl : thumbUrl(item.key));
   }
 
   function resetZoom(m) {
@@ -236,22 +266,73 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
     m.scrollTop = 0;
     m.scrollLeft = 0;
   }
-  function openPreview(url) {
-    var m = document.getElementById('preview-modal');
-    var im = document.getElementById('preview-image');
-    if (!m || !im) return;
-    resetZoom(m); // always open fitted-to-screen, not left in a prior zoom state
-    im.src = url;
-    m.hidden = false;
+  function modalEls() {
+    return {
+      m: document.getElementById('preview-modal'),
+      im: document.getElementById('preview-image'),
+      vid: document.getElementById('preview-video'),
+      err: document.getElementById('preview-video-error'),
+      dl: document.getElementById('preview-download')
+    };
+  }
+  function unloadVideo(vid) {
+    if (!vid) return;
+    vid.onerror = null;
+    try { vid.pause(); } catch (e) {}
+    vid.removeAttribute('src');
+    vid.removeAttribute('poster');
+    vid.load(); // actually drops the connection so it stops using bandwidth
+  }
+  function openPreview(item) {
+    var e = modalEls();
+    if (!e.m || !e.im) return;
+    resetZoom(e.m); // always open fitted-to-screen, not left in a prior zoom state
+    if (e.err) e.err.hidden = true;
+    if (item.isVideo && e.vid) {
+      e.im.hidden = true;
+      e.im.removeAttribute('src');
+      e.vid.hidden = false;
+      var triedOriginal = !item.webUrl;
+      e.vid.onerror = function () {
+        if (!triedOriginal) {
+          // The web copy failed; fall back to the original once.
+          triedOriginal = true;
+          e.vid.src = item.url;
+          var p = e.vid.play(); if (p && p.catch) p.catch(function(){});
+          return;
+        }
+        e.vid.hidden = true;
+        if (e.err) e.err.hidden = false;
+      };
+      if (item.posterUrl) e.vid.poster = item.posterUrl;
+      e.vid.src = item.webUrl || item.url;
+      var pp = e.vid.play(); if (pp && pp.catch) pp.catch(function(){});
+    } else {
+      if (e.vid) { unloadVideo(e.vid); e.vid.hidden = true; }
+      e.im.hidden = false;
+      e.im.src = item.url;
+    }
+    if (e.dl) {
+      if (item.downloadUrl) {
+        e.dl.href = item.downloadUrl;
+        e.dl.textContent = 'Download original' + (item.size ? ' (' + formatBytes(item.size) + ')' : '');
+        e.dl.hidden = false;
+      } else {
+        e.dl.hidden = true;
+      }
+    }
+    e.m.hidden = false;
     document.body.style.overflow = 'hidden';
   }
   function closePreview() {
-    var m = document.getElementById('preview-modal');
-    var im = document.getElementById('preview-image');
-    if (!m || !im) return;
-    m.hidden = true;
-    resetZoom(m);
-    im.src = '';
+    var e = modalEls();
+    if (!e.m || !e.im) return;
+    e.m.hidden = true;
+    resetZoom(e.m);
+    e.im.src = '';
+    unloadVideo(e.vid);
+    if (e.vid) e.vid.hidden = true;
+    if (e.err) e.err.hidden = true;
     document.body.style.overflow = '';
   }
   // Toggle between fit-to-screen and full resolution, centering on the clicked point.
@@ -360,13 +441,17 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
     if (statusEl) statusEl.textContent = text;
   }
 
+  function noun(n) {
+    return hasVideos ? (n === 1 ? 'item' : 'items') : (n === 1 ? 'photo' : 'photos');
+  }
   function updateStatus() {
+    var what = hasVideos ? 'photos and videos' : 'photos';
     if (done && !total) {
-      setStatus('No photos in this folder.');
+      setStatus('No photos or videos in this folder.');
     } else if (done && committed >= entries.length) {
-      setStatus('Showing all ' + total + ' photo' + (total === 1 ? '' : 's'));
+      setStatus('Showing all ' + total + ' ' + noun(total));
     } else if (done || !total) {
-      setStatus('Loading photos…');
+      setStatus('Loading ' + what + '…');
     } else {
       setStatus('Showing ' + committed + ' of ' + total + ' — scroll for more');
     }
@@ -405,7 +490,7 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
         commitReady();
         updateSelectionUi();
       })
-      .catch(function(){ setStatus('Could not load photos.'); done = true; })
+      .catch(function(){ setStatus('Could not load the gallery.'); done = true; })
       .finally(function(){ loading = false; });
   }
 
@@ -418,41 +503,31 @@ import { DEFAULT_RATIO, targetRowHeight, planRow } from '/public/justified-layou
   loadNext();
 
   var upForm = document.getElementById('share-upload-form');
-  if (upForm && window.uploadWithProgress) {
+  if (upForm) {
     var libIn = document.getElementById('share-photos-lib');
     var camIn = document.getElementById('share-photos-cam');
+    var upBtn = document.getElementById('share-upload-btn');
     upForm.addEventListener('submit', function(e){
       e.preventDefault();
-      var hasLib = libIn && libIn.files && libIn.files.length;
-      var hasCam = camIn && camIn.files && camIn.files.length;
-      if (!hasLib && !hasCam) return;
-      var fd = new FormData();
-      if (hasLib) {
-        for (var i = 0; i < libIn.files.length; i++) fd.append('photos', libIn.files[i]);
-      }
-      if (hasCam) {
-        for (var j = 0; j < camIn.files.length; j++) fd.append('photos', camIn.files[j]);
-      }
+      var files = [];
+      [libIn, camIn].forEach(function (input) {
+        if (input && input.files) for (var i = 0; i < input.files.length; i++) files.push(input.files[i]);
+      });
+      if (!files.length) return;
       var box = document.getElementById('share-upload-progress');
-      var bar = document.querySelector('#share-upload-progress .bar');
-      var det = document.querySelector('#share-upload-progress .detail');
-      if (box) box.hidden = false;
-      if (bar) bar.style.width = '0%';
-      if (det) det.textContent = 'Starting…';
-      window.uploadWithProgress({
-        url: upForm.action,
-        method: 'POST',
-        body: fd,
-        withCredentials: true,
-        onProgress: function(p){
-          if (bar) bar.style.width = p.percent + '%';
-          if (det) det.textContent = p.percent + '% · ' + window.uploadFormatBytes(p.loaded) + ' / ' + window.uploadFormatBytes(p.total) + ' · ' + p.speedLabel;
-        },
-        onDone: function(xhr){
-          if (xhr.status >= 200 && xhr.status < 400) location.reload();
-          else if (det) det.textContent = 'Error (' + xhr.status + ')';
-        },
-        onFail: function(){ if (det) det.textContent = 'Network error'; }
+      import('/public/upload-flow.js').then(function (flow) {
+        return flow.runUploads({
+          base: '/s/' + encodeURIComponent(shareId) + '/uploads',
+          files: files,
+          ui: {
+            progressEl: box,
+            barEl: box && box.querySelector('.bar'),
+            detailEl: box && box.querySelector('.detail'),
+            lockEls: [upBtn, libIn, camIn]
+          }
+        });
+      }).catch(function () {
+        if (box) { box.hidden = false; var d = box.querySelector('.detail'); if (d) d.textContent = 'Could not start the upload — please refresh and try again.'; }
       });
     });
   }

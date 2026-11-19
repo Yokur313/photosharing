@@ -1,4 +1,16 @@
-import { S3Client, ListObjectsV2Command, PutObjectCommand, DeleteObjectCommand, CopyObjectCommand, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  DeleteObjectCommand,
+  CopyObjectCommand,
+  HeadObjectCommand,
+  GetObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createTtlCache } from './lib/ttlCache.js';
 
@@ -34,6 +46,11 @@ export function getS3() {
       region,
       endpoint,
       forcePathStyle: false,
+      // SDK >= 3.729 adds CRC32 checksums by default. In presigned browser uploads that bakes the checksum of
+      // an EMPTY body into the URL (x-amz-checksum-crc32=AAAAAA==), so the real upload is rejected; it also
+      // makes multipart uploads demand per-part checksums. Only send checksums when an operation requires them.
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: {
         accessKeyId: process.env.PROD_S3_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY_ID || '',
         secretAccessKey: process.env.PROD_S3_SECRET_ACCESS_KEY || process.env.S3_SECRET_ACCESS_KEY || '',
@@ -81,6 +98,11 @@ export function listPrefixCached(prefix = '') {
   return pending;
 }
 
+/** Drop every cached folder listing (call after any write that bypasses putObject/deleteObject/copyObject). */
+export function invalidateListings() {
+  listingCache.clear();
+}
+
 export function isNotFoundError(e) {
   return Boolean(e && (e.name === 'NoSuchKey' || e.name === 'NotFound' || (e.$metadata && e.$metadata.httpStatusCode === 404)));
 }
@@ -125,12 +147,82 @@ export async function objectExists(key) {
   }
 }
 
-export async function signGetUrl(key, expiresInSeconds = 3600) {
+/**
+ * Presigned GET. Pass `downloadName` to make the browser save the file (Content-Disposition: attachment)
+ * instead of trying to display it.
+ */
+export async function signGetUrl(key, expiresInSeconds = 3600, downloadName = null) {
   const { bucket } = getEnvConfig();
   if (!bucket) throw new Error('S3_BUCKET not set');
   const s3 = getS3();
-  const getCmd = new GetObjectCommand({ Bucket: bucket, Key: key.replace(/^\//, '') });
-  return await getSignedUrl(s3, getCmd, { expiresIn: expiresInSeconds });
+  const input = { Bucket: bucket, Key: key.replace(/^\//, '') };
+  if (downloadName) {
+    const ascii = String(downloadName).replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+    input.ResponseContentDisposition = `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`;
+  }
+  return await getSignedUrl(s3, new GetObjectCommand(input), { expiresIn: expiresInSeconds });
+}
+
+// --- Direct browser uploads (presigned PUT / multipart). The browser sends bytes straight to the bucket,
+// so the container never buffers large files. Requires bucket CORS (see scripts/setup-bucket.js).
+
+function bucketOrThrow() {
+  const { bucket } = getEnvConfig();
+  if (!bucket) throw new Error('S3_BUCKET not set');
+  return bucket;
+}
+
+/** Presigned single PUT. The browser must send exactly this Content-Type header. */
+export async function signPutUrl(key, contentType, expiresInSeconds = 3600) {
+  const cmd = new PutObjectCommand({ Bucket: bucketOrThrow(), Key: key.replace(/^\//, ''), ContentType: contentType });
+  return await getSignedUrl(getS3(), cmd, { expiresIn: expiresInSeconds });
+}
+
+export async function createMultipartUpload(key, contentType) {
+  const out = await getS3().send(
+    new CreateMultipartUploadCommand({ Bucket: bucketOrThrow(), Key: key.replace(/^\//, ''), ContentType: contentType })
+  );
+  return out.UploadId;
+}
+
+export async function signUploadPartUrl(key, uploadId, partNumber, expiresInSeconds = 3600) {
+  const cmd = new UploadPartCommand({
+    Bucket: bucketOrThrow(),
+    Key: key.replace(/^\//, ''),
+    UploadId: uploadId,
+    PartNumber: partNumber,
+  });
+  return await getSignedUrl(getS3(), cmd, { expiresIn: expiresInSeconds });
+}
+
+/** parts: [{ PartNumber, ETag }] in ascending PartNumber order. */
+export async function completeMultipartUpload(key, uploadId, parts) {
+  await getS3().send(
+    new CompleteMultipartUploadCommand({
+      Bucket: bucketOrThrow(),
+      Key: key.replace(/^\//, ''),
+      UploadId: uploadId,
+      MultipartUpload: { Parts: parts },
+    })
+  );
+  invalidateListings();
+}
+
+export async function abortMultipartUpload(key, uploadId) {
+  await getS3().send(
+    new AbortMultipartUploadCommand({ Bucket: bucketOrThrow(), Key: key.replace(/^\//, ''), UploadId: uploadId })
+  );
+}
+
+/** HEAD an object; returns { size, contentType } or null when it does not exist. */
+export async function headObject(key) {
+  try {
+    const out = await getS3().send(new HeadObjectCommand({ Bucket: bucketOrThrow(), Key: key.replace(/^\//, '') }));
+    return { size: out.ContentLength, contentType: out.ContentType };
+  } catch (e) {
+    if (isNotFoundError(e)) return null;
+    throw e;
+  }
 }
 
 export function joinKey(...parts) {
@@ -143,6 +235,27 @@ export function isThumbnailCacheKey(key) {
   if (!key || typeof key !== 'string') return false;
   const k = key.replace(/^\//, '');
   return k.includes('/.thumbnails/') || k === '.thumbnails' || k.startsWith('.thumbnails/');
+}
+
+/** True if key is under a `.derived` directory (server-managed video web copies + posters). */
+export function isDerivedKey(key) {
+  if (!key || typeof key !== 'string') return false;
+  const k = key.replace(/^\//, '');
+  return k.includes('/.derived/') || k === '.derived' || k.startsWith('.derived/') || k.endsWith('/.derived');
+}
+
+/** Anything the app manages itself (thumbnail cache, video derivatives): hidden from listings and zips. */
+export function isManagedKey(key) {
+  return isThumbnailCacheKey(key) || isDerivedKey(key);
+}
+
+const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v', 'webm', '3gp', 'mkv', 'avi', 'mts', 'm2ts']);
+
+/** True if key's extension is a video container. */
+export function isVideoKey(key) {
+  if (!key || typeof key !== 'string') return false;
+  const match = /\.([a-z0-9]+)$/i.exec(key);
+  return !!match && VIDEO_EXTENSIONS.has(match[1].toLowerCase());
 }
 
 const IMAGE_EXTENSIONS = new Set([

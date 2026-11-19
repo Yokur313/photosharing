@@ -17,7 +17,7 @@
       <div class="od-inline">
         <form id="od-upload-form" class="od-inline" action="/admin/upload" method="post" enctype="multipart/form-data">
           <input type="hidden" name="prefix" value="<%= prefix %>">
-          <input id="od-file-input" type="file" name="photos" multiple accept="image/*,.heic,.heif">
+          <input id="od-file-input" type="file" name="photos" multiple accept="image/*,video/*,.heic,.heif,.mov,.mp4">
           <button type="submit">Upload</button>
         </form>
       </div>
@@ -25,6 +25,11 @@
         <div class="upload-progress-track"><div class="upload-progress-bar bar" style="width:0%"></div></div>
         <p class="upload-progress-detail detail muted" style="margin:6px 0 0;font-size:12px"></p>
       </div>
+      <% const pendingPreviews = entries.filter(function(x){ return x.type !== 'folder' && x.isVideo && !x.hasWebCopy; }); %>
+      <% if (pendingPreviews.length) { %>
+        <button type="button" id="od-make-previews" class="secondary od-btn" title="Create web copies and posters for videos that have none"
+          data-videos="<%= JSON.stringify(pendingPreviews.map(function(x){ return { key: x.key, size: x.size, name: x.name }; })) %>">Make previews (<%= pendingPreviews.length %>)</button>
+      <% } %>
       <button id="od-share-btn" class="od-btn" data-folder="<%= prefix %>">Share</button>
       <% if (prefix) { (typeof folderModules !== 'undefined' ? folderModules : []).forEach(function(m){ %>
         <button type="button" class="od-btn od-folder-module" data-module="<%= m.id %>" data-folder="<%= prefix %>" title="<%= m.description %>"><%= m.label %></button>
@@ -69,15 +74,22 @@
           <% } else { %>
             <div class="od-row file" draggable="true" data-key="<%= e.key %>">
               <div class="od-col od-thumb-col">
-                <% if (e.thumbPreviewUrl) { %>
+                <% if (e.isVideo && e.posterUrl) { %>
+                  <span class="od-video-thumb"><img class="od-row-thumb" src="<%= e.posterUrl %>" alt="" loading="lazy" decoding="async" /><span class="od-play-mini" aria-hidden="true">▶</span></span>
+                <% } else if (e.isVideo) { %>
+                  <span class="od-thumb-pending muted" title="Video without a poster yet">▶</span>
+                <% } else if (e.thumbPreviewUrl) { %>
                   <img class="od-row-thumb" src="<%= e.thumbPreviewUrl %>" alt="" loading="lazy" decoding="async" />
                 <% } else if (e.thumbPending) { %>
                   <span class="od-thumb-pending muted" title="No cached share thumbnail yet — open the public gallery once to generate">—</span>
                 <% } %>
               </div>
-              <div class="od-col name"><button type="button" class="link od-preview" data-url="<%= e.url %>"><%= e.name %></button></div>
+              <div class="od-col name"><button type="button" class="link od-preview" data-url="<%= e.url %>"<% if (e.isVideo) { %> data-video="1"<% } %>><%= e.name %></button></div>
               <div class="od-col size"><%= e.sizeDisplay || e.size %></div>
               <div class="od-col actions od-actions-row">
+                <% if (e.isVideo && !e.hasWebCopy) { %>
+                  <button type="button" class="secondary od-btn od-make-preview" data-key="<%= e.key %>" data-size="<%= e.size %>" data-name="<%= e.name %>">Make preview</button>
+                <% } %>
                 <form class="od-inline" method="post" action="/admin/delete">
                   <input type="hidden" name="key" value="<%= e.key %>">
                   <button class="secondary od-btn" type="submit">Delete</button>
@@ -102,23 +114,8 @@
   <div class="modal-content">
     <button type="button" class="modal-close">✕</button>
     <img id="preview-image" alt="preview" />
+    <video id="preview-video" controls playsinline autoplay preload="metadata" hidden></video>
   </div>
 </div>
 
-<script src="/public/upload-progress.js"></script>
 <script src="/public/ui.js"></script>
-<script>
-(function(){
-  var form = document.getElementById('od-upload-form');
-  var z = document.getElementById('od-upload-progress');
-  if (form && z && window.bindFormUploadProgress) {
-    window.bindFormUploadProgress(form, {
-      progressEl: z,
-      barEl: z.querySelector('.bar'),
-      detailEl: z.querySelector('.detail'),
-      reloadOnSuccess: true
-    });
-  }
-})();
-</script>
-

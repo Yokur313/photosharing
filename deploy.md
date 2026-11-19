@@ -16,6 +16,18 @@ PROD_S3_ACCESS_KEY_ID=your-access-key-id
 PROD_S3_SECRET_ACCESS_KEY=your-secret-access-key
 ```
 
+### Video uploads: bucket setup and limits
+
+Browsers upload originals straight to Object Storage, which needs bucket CORS. Run this **once** per bucket (with the S3 variables above in your environment or `.env`), using the public origin of your app:
+
+```
+npm run setup-bucket -- https://your-app-origin
+```
+
+It adds a CORS rule (GET/HEAD/PUT, exposing `ETag`) and a lifecycle rule that aborts incomplete multipart uploads after one day so abandoned parts do not cost storage. Existing rules are preserved. Use `--dry-run` to preview. If the lifecycle call is not permitted, the script warns and still applies CORS.
+
+Optional: `MAX_UPLOAD_BYTES=53687091200` limits the size of a single original (default 50 GiB). Web copies are capped at 4 GiB and posters at 5 MiB.
+
 ### Optional: share metadata in Object Storage (recommended for multiple instances)
 
 If you set `PROD_SHARES_S3_BUCKET` (or `SHARES_S3_BUCKET`), each share is stored as its **own small JSON object** (no single-file race). Objects use prefix `__app_metadata__/shares/` by default (override with `SHARES_S3_PREFIX` / `PROD_SHARES_S3_PREFIX`).

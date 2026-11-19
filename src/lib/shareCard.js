@@ -1,4 +1,4 @@
-import { listPrefixCached, isThumbnailCacheKey } from '../s3.js';
+import { listPrefixCached, isManagedKey } from '../s3.js';
 
 const SITE_NAME = 'Arthur Stainmesse · Photos';
 const IMAGE_RE = /\.(jpe?g|png|webp|gif|avif|tiff?)$/i;
@@ -25,7 +25,7 @@ async function findCoverKey(share) {
   if (hit && Date.now() - hit.at < COVER_TTL_MS) return { key: hit.key, fresh: false };
   try {
     const { files } = await listPrefixCached(share.folderKey);
-    const cover = files.find((f) => !isThumbnailCacheKey(f.key) && IMAGE_RE.test(f.key));
+    const cover = files.find((f) => !isManagedKey(f.key) && IMAGE_RE.test(f.key));
     const key = cover ? cover.key : null;
     coverCache.set(share.id, { key, at: Date.now() });
     return { key, fresh: true };

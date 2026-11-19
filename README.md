@@ -38,7 +38,8 @@ Visit `http://localhost:3000` and sign in with the admin password.
 ## Scripts
 
 - `npm run dev` — development server with reload
-- `npm run lint` — ESLint on `src/` and `test/`
+- `npm run lint` — ESLint on `src/`, `test/` and `scripts/`
+- `npm run setup-bucket -- https://your-app-origin` — one-time bucket CORS + lifecycle setup (see Video support)
 - `npm test` — smoke tests (`node --test`)
 
 ## Features
@@ -47,6 +48,16 @@ Visit `http://localhost:3000` and sign in with the admin password.
 - Share links for a folder (optional password; optional guest uploads)
 - Public gallery (EJS) and a static viewer at **`/viewer/`** on the same host
 - Presigned object URLs (default expiry one hour)
+- Video upload and playback (see below)
+
+## Video support
+
+Videos (mov, mp4, m4v, webm, 3gp, mkv, avi, mts, m2ts) upload **directly from the browser to the bucket** with presigned URLs (single PUT up to 32 MiB, multipart above), so the container never buffers them. The original is stored untouched; the browser also creates a small H.264/AAC web copy and a poster image (with mediabunny, served from `/public/vendor/mediabunny.mjs`) and uploads them to a hidden `<folder>/.derived/` folder. Galleries play the web copy when present and offer the original as a download. There is no server-side transcoding and no extra cloud service.
+
+- `.derived/` and `.thumbnails/` are hidden from listings and zips; deleting or moving a video in the admin also deletes or moves its derived files.
+- Upload API: `POST /admin/uploads/{init,parts,complete,abort}` (admin) and `POST /s/:id/uploads/...` (guests on editable shares). The classic multipart-form `/admin/upload` and `/s/:id/upload` remain as no-JavaScript fallbacks.
+- **One-time setup:** direct uploads need bucket CORS. Run `npm run setup-bucket -- https://your-app-origin` (`--dry-run` to preview). It merges a CORS rule and an "abort incomplete multipart uploads after 1 day" lifecycle rule into the existing bucket configuration without removing other rules. With no arguments it uses `CORS_ORIGINS` or `PUBLIC_BASE_URL`.
+- `MAX_UPLOAD_BYTES` caps one original upload (default 50 GiB = 53687091200).
 
 ## Share storage
 

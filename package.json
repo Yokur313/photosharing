@@ -7,26 +7,28 @@
   "scripts": {
     "dev": "nodemon src/server.js",
     "start": "node src/server.js",
-    "lint": "eslint src test",
+    "lint": "eslint src test scripts",
+    "setup-bucket": "node scripts/setup-bucket.js",
     "test": "node --test"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.637.0",
     "@aws-sdk/s3-request-presigner": "^3.637.0",
     "archiver": "^6.0.2",
-    "sharp": "^0.33.4",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
     "dayjs": "^1.11.13",
     "dotenv": "^16.4.5",
     "ejs": "^3.1.10",
-    "express-ejs-layouts": "^2.5.1",
     "express": "^4.19.2",
+    "express-ejs-layouts": "^2.5.1",
     "express-session": "^1.17.3",
     "jsonwebtoken": "^9.0.2",
+    "mediabunny": "^1.66.1",
     "mime-types": "^2.1.35",
     "multer": "^1.4.5-lts.1",
+    "sharp": "^0.33.4",
     "uuid": "^9.0.1"
   },
   "devDependencies": {
@@ -36,5 +38,3 @@
     "nodemon": "^3.1.7"
   }
 }
-
-
