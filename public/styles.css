@@ -155,3 +155,10 @@ th,td{padding:10px;border-bottom:1px solid var(--border)}
   .duration-chip{left:6px;bottom:6px;font-size:11px}
   .modal-download{font-size:12px;padding:6px 10px}
 }
+.download-panel{margin:12px 0;padding:12px 14px;border:1px solid var(--border);border-radius:8px;background:var(--card)}
+.download-panel .dl-detail{margin:8px 0 0;font-size:13px;font-variant-numeric:tabular-nums}
+.download-panel .dl-note{margin:6px 0 0;font-size:13px}
+.download-panel .dl-note p{margin:6px 0}
+.download-panel .dl-note ul{margin:4px 0;padding-left:18px}
+.download-panel .dl-actions{margin-top:10px;gap:8px;flex-wrap:wrap}
+.download-panel .dl-actions:empty{display:none}

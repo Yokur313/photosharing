@@ -26,6 +26,10 @@ npm run setup-bucket -- https://your-app-origin
 
 It adds a CORS rule (GET/HEAD/PUT, exposing `ETag`) and a lifecycle rule that aborts incomplete multipart uploads after one day so abandoned parts do not cost storage. Existing rules are preserved. Use `--dry-run` to preview. If the lifecycle call is not permitted, the script warns and still applies CORS.
 
+### Downloads: request timeout and ZIP size
+
+Folder downloads go from the bucket straight to the browser and need the CORS rule above. The server-built ZIP (fallback, and "Download selected" on old browsers) streams through the container at a few MB/s, so the container's **request timeout** limits its size: `SERVER_ZIP_MAX_BYTES` (default 1 GiB) caps one server ZIP, and bigger downloads are offered in parts. With the timeout at 1000 s, 1 GiB leaves margin even at ~1.7 MB/s. Raise both together if needed.
+
 Optional: `MAX_UPLOAD_BYTES=53687091200` limits the size of a single original (default 50 GiB). Web copies are capped at 4 GiB and posters at 5 MiB.
 
 ### Optional: share metadata in Object Storage (recommended for multiple instances)

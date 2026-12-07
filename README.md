@@ -49,6 +49,7 @@ Visit `http://localhost:3000` and sign in with the admin password.
 - Public gallery (EJS) and a static viewer at **`/viewer/`** on the same host
 - Presigned object URLs (default expiry one hour)
 - Video upload and playback (see below)
+- Whole-folder downloads straight from the bucket (see below)
 
 ## Video support
 
@@ -58,6 +59,16 @@ Videos (mov, mp4, m4v, webm, 3gp, mkv, avi, mts, m2ts) upload **directly from th
 - Upload API: `POST /admin/uploads/{init,parts,complete,abort}` (admin) and `POST /s/:id/uploads/...` (guests on editable shares). The classic multipart-form `/admin/upload` and `/s/:id/upload` remain as no-JavaScript fallbacks.
 - **One-time setup:** direct uploads need bucket CORS. Run `npm run setup-bucket -- https://your-app-origin` (`--dry-run` to preview). It merges a CORS rule and an "abort incomplete multipart uploads after 1 day" lifecycle rule into the existing bucket configuration without removing other rules. With no arguments it uses `CORS_ORIGINS` or `PUBLIC_BASE_URL`.
 - `MAX_UPLOAD_BYTES` caps one original upload (default 50 GiB = 53687091200).
+
+## Folder downloads
+
+"Download all" and "Download selected" on a share page fetch the files **directly from the bucket** in the browser (six at a time, retrying and resuming each file with HTTP Range), so the container never streams the bytes and the platform's request timeout doesn't apply. The page gets the file list, sizes and presigned URLs from `GET /s/:id/manifest` and shows total size, speed and time left.
+
+- **Desktop Chrome/Edge:** save as one ZIP (built in the browser with [client-zip](https://github.com/Touffy/client-zip), stored, not compressed) or into a folder; the folder option skips files already saved, so it can carry on after an interruption.
+- **Android Chrome, Firefox, Safari on macOS:** the ZIP streams into the browser's download manager through a service worker (`public/download-sw.js`), with its exact size announced.
+- **iPhone/iPad:** files are saved to Photos in batches of up to 20 through the share sheet; files over 400 MB are listed to open individually.
+- **Fallback:** `GET /s/:id/download.zip` still builds a ZIP on the server, one file at a time. Anything over `SERVER_ZIP_MAX_BYTES` (default 1 GiB) is only served in parts (`?part=1…N`), and the page lists those links when a browser can't build the ZIP itself.
+- Needs the same bucket CORS rule as video uploads (`npm run setup-bucket`).
 
 ## Share storage
 

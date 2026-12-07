@@ -1,5 +1,5 @@
 import express from 'express';
-import archiver from 'archiver';
+import { pipeline as streamPipeline } from 'node:stream';
 import multer from 'multer';
 import sharp from 'sharp';
 import { GetObjectCommand } from '@aws-sdk/client-s3';
@@ -13,12 +13,89 @@ import {
   isThumbnailCacheKey,
   isManagedKey,
   isImageKey,
+  signGetUrl,
 } from '../s3.js';
 import { getShareByIdAsync, verifySharePassword } from '../shareStore.js';
 import { thumbCacheObjectKey } from '../thumbCacheKey.js';
 import { buildShareCard } from '../lib/shareCard.js';
+import { streamZip } from '../lib/zipStream.js';
+import { planParts, serverZipMaxBytes } from '../lib/zipParts.js';
+
+function zipBucket() {
+  return getEnvConfig().bucket || process.env.PROD_S3_BUCKET || process.env.S3_BUCKET;
+}
 
 const parseNone = multer().none();
+
+const MANIFEST_URL_TTL_S = 12 * 3600;
+
+function folderName(folderKey, fallback) {
+  return folderKey.split('/').filter(Boolean).pop() || fallback;
+}
+
+/** Downloadable files of a share folder (sub-folders included, app-managed files excluded), sorted by key. */
+async function listShareFiles(folderKey) {
+  const objects = await listAllRecursive(folderKey);
+  return objects
+    .filter((o) => o.Key && !isManagedKey(o.Key))
+    .map((o) => ({
+      key: o.Key,
+      size: Number(o.Size) || 0,
+      lastModified: o.LastModified instanceof Date ? o.LastModified.toISOString() : o.LastModified || null,
+    }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/**
+ * Server-built ZIP of the whole share, or of the selected keys. Anything over serverZipMaxBytes() is only
+ * served in parts (?part=1..N), so no single request can outlast the platform's request timeout.
+ */
+async function sendServerZip(req, res, share, selected, suffix) {
+  const folderKey = share.folderKey.replace(/\/?$/, '/');
+  try {
+    let files = await listShareFiles(folderKey);
+    if (selected.length > 0) {
+      const wanted = new Set(
+        selected
+          .filter((k) => typeof k === 'string' && k.trim().length > 0)
+          .map((k) => (k.startsWith(folderKey) ? k : folderKey + k.replace(/^\/+/, '')))
+      );
+      files = files.filter((f) => wanted.has(f.key));
+      if (files.length === 0) return res.status(400).send('Invalid files');
+    }
+    const maxBytes = serverZipMaxBytes();
+    const parts = planParts(files, maxBytes);
+    const name = folderName(folderKey, 'folder') + suffix;
+    let chosen = files;
+    let filename = `${name}.zip`;
+    const partRaw = req.query.part;
+    if (partRaw !== undefined) {
+      const n = Number.parseInt(String(partRaw), 10);
+      if (!(n >= 1 && n <= parts.length)) return res.status(400).send('Invalid part');
+      chosen = parts[n - 1];
+      filename = parts.length > 1 ? `${name} (part ${n} of ${parts.length}).zip` : `${name}.zip`;
+    } else if (parts.length > 1) {
+      const gb = (maxBytes / 1024 ** 3).toFixed(1);
+      return res
+        .status(413)
+        .send(
+          `This download is too large for a single ZIP (limit ${gb} GB). ` +
+            `Use "Download all" on the share page, or download it in ${parts.length} parts with ?part=1 … ?part=${parts.length}.`
+        );
+    }
+    await streamZip({
+      res,
+      s3: getS3(),
+      bucket: zipBucket(),
+      entries: chosen.map((f) => ({ key: f.key, name: f.key.slice(folderKey.length) })),
+      filename,
+    });
+  } catch (e) {
+    console.error('ZIP error', e);
+    if (!res.headersSent) return res.status(500).send('Failed to create zip');
+    res.destroy();
+  }
+}
 
 export async function renderShareGallery(req, res, share) {
   const card = await buildShareCard(req, share);
@@ -77,7 +154,9 @@ export function createPublicShareRouter(upload) {
         if (cached) {
           res.setHeader('Cache-Control', 'public, max-age=31536000');
           res.setHeader('Content-Type', 'image/jpeg');
-          return cached.Body.pipe(res);
+          // pipeline (not .pipe) destroys the bucket response if the viewer disconnects mid-image,
+          // so an abandoned thumbnail can't keep an S3 socket checked out.
+          return streamPipeline(cached.Body, res, () => {});
         }
       }
 
@@ -114,70 +193,58 @@ export function createPublicShareRouter(upload) {
     }
   });
 
+  // Everything a browser needs to download the folder itself, straight from the bucket: one presigned
+  // URL per file plus sizes (so progress can show the total). The container never touches the bytes.
+  router.get('/:id/manifest', async (req, res) => {
+    const share = await getShareByIdAsync(req.params.id);
+    if (!share) return res.status(404).json({ error: 'not_found' });
+    if (share.passwordHash && !req.session[`share:${share.id}:ok`]) {
+      return res.status(403).json({ error: 'password_required' });
+    }
+    const folderKey = share.folderKey.replace(/\/?$/, '/');
+    try {
+      const files = await listShareFiles(folderKey);
+      const maxBytes = serverZipMaxBytes();
+      const out = [];
+      for (const f of files) {
+        out.push({
+          key: f.key,
+          path: f.key.slice(folderKey.length),
+          size: f.size,
+          lastModified: f.lastModified,
+          url: await signGetUrl(f.key, MANIFEST_URL_TTL_S),
+        });
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        name: folderName(folderKey, 'folder'),
+        count: out.length,
+        totalBytes: out.reduce((n, f) => n + f.size, 0),
+        urlExpiresInSeconds: MANIFEST_URL_TTL_S,
+        serverZip: { maxBytes, parts: planParts(files, maxBytes).length },
+        files: out,
+      });
+    } catch (e) {
+      console.error('manifest error', e);
+      return res.status(500).json({ error: 'manifest_failed' });
+    }
+  });
+
   router.get('/:id/download.zip', async (req, res) => {
     const share = await getShareByIdAsync(req.params.id);
     if (!share) return res.status(404).send('Share not found');
     if (share.passwordHash && !req.session[`share:${share.id}:ok`]) {
       return res.status(403).send('Password required');
     }
-    const folderKey = share.folderKey.replace(/\/?$/, '/');
-    try {
-      const qArrBracket = req.query['keys[]'];
-      const qNoBracket = req.query.keys;
-      let selected = [];
-      if (Array.isArray(qArrBracket) && qArrBracket.length) selected = qArrBracket;
-      else if (typeof qArrBracket === 'string' && qArrBracket) selected = [qArrBracket];
-      else if (Array.isArray(qNoBracket) && qNoBracket.length) selected = qNoBracket;
-      else if (typeof qNoBracket === 'string' && qNoBracket)
-        selected = qNoBracket.includes(',') ? qNoBracket.split(',') : [qNoBracket];
-
-      let objects;
-      if (selected.length > 0) {
-        const base = folderKey;
-        const normalized = selected
-          .filter((k) => typeof k === 'string' && k.trim().length > 0)
-          .map((k) => (k.startsWith(base) ? k : base + k.replace(/^\/+/, '')));
-        const valid = normalized.filter((k) => k.startsWith(base) && !isManagedKey(k));
-        if (valid.length === 0) return res.status(400).send('Invalid files');
-        const uniq = Array.from(new Set(valid));
-        objects = uniq.map((k) => ({ Key: k }));
-      } else {
-        objects = (await listAllRecursive(folderKey)).filter((o) => o.Key && !isManagedKey(o.Key));
-      }
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${encodeURIComponent(folderKey.split('/').filter(Boolean).pop() || 'folder')}.zip"`
-      );
-      req.setTimeout(0);
-      res.setTimeout(0);
-      const archive = archiver('zip', { zlib: { level: 0 } });
-      archive.on('error', () => {
-        try {
-          res.status(500).end();
-        } catch {
-          /* ignore */
-        }
-      });
-      archive.pipe(res);
-      if (typeof res.flushHeaders === 'function') res.flushHeaders();
-      const { bucket: bucketName } = getEnvConfig();
-      const s3Client = getS3();
-      for (const obj of objects) {
-        const objKey = obj.Key;
-        const rel = objKey.replace(folderKey, '');
-        const cmd = new GetObjectCommand({
-          Bucket: bucketName || process.env.PROD_S3_BUCKET || process.env.S3_BUCKET,
-          Key: objKey,
-        });
-        const data = await s3Client.send(cmd);
-        archive.append(data.Body, { name: rel });
-      }
-      await archive.finalize();
-    } catch (e) {
-      console.error('ZIP error', e);
-      return res.status(500).send('Failed to create zip');
-    }
+    const qArrBracket = req.query['keys[]'];
+    const qNoBracket = req.query.keys;
+    let selected = [];
+    if (Array.isArray(qArrBracket) && qArrBracket.length) selected = qArrBracket;
+    else if (typeof qArrBracket === 'string' && qArrBracket) selected = [qArrBracket];
+    else if (Array.isArray(qNoBracket) && qNoBracket.length) selected = qNoBracket;
+    else if (typeof qNoBracket === 'string' && qNoBracket)
+      selected = qNoBracket.includes(',') ? qNoBracket.split(',') : [qNoBracket];
+    return sendServerZip(req, res, share, selected, '');
   });
 
   router.post('/:id/download-selected.zip', parseNone, async (req, res) => {
@@ -196,45 +263,7 @@ export function createPublicShareRouter(upload) {
     else if (Array.isArray(rawKeysArrQuery) && rawKeysArrQuery.length) keys = rawKeysArrQuery;
     else if (typeof rawKeysQuery === 'string' && rawKeysQuery.length) keys = rawKeysQuery.split(',');
     if (!Array.isArray(keys) || keys.length === 0) return res.status(400).send('No files selected');
-    const base = share.folderKey.replace(/\/?$/, '/');
-    const validKeys = keys
-      .filter((k) => typeof k === 'string' && k.startsWith(base))
-      .filter((k) => !isManagedKey(k));
-    if (validKeys.length === 0) return res.status(400).send('Invalid files');
-    try {
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${encodeURIComponent(base.split('/').filter(Boolean).pop() || 'selection')}-selected.zip"`
-      );
-      req.setTimeout(0);
-      res.setTimeout(0);
-      const archive = archiver('zip', { zlib: { level: 0 } });
-      archive.on('error', () => {
-        try {
-          res.status(500).end();
-        } catch {
-          /* ignore */
-        }
-      });
-      archive.pipe(res);
-      if (typeof res.flushHeaders === 'function') res.flushHeaders();
-      const { bucket: bucketName } = getEnvConfig();
-      const s3Client = getS3();
-      for (const key of validKeys) {
-        const rel = key.replace(base, '');
-        const cmd = new GetObjectCommand({
-          Bucket: bucketName || process.env.PROD_S3_BUCKET || process.env.S3_BUCKET,
-          Key: key,
-        });
-        const data = await s3Client.send(cmd);
-        archive.append(data.Body, { name: rel });
-      }
-      await archive.finalize();
-    } catch (e) {
-      console.error('ZIP selected error', e);
-      return res.status(500).send('Failed to create zip');
-    }
+    return sendServerZip(req, res, share, keys, '-selected');
   });
 
   router.get('/:id', async (req, res) => {

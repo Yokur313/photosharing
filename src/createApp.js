@@ -80,6 +80,12 @@ export function createApp() {
       if (err && !res.headersSent) res.status(404).end();
     });
   });
+  app.get('/public/vendor/client-zip.js', (req, res) => {
+    res.set({ 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=604800' });
+    res.sendFile(path.join(process.cwd(), 'node_modules', 'client-zip', 'index.js'), (err) => {
+      if (err && !res.headersSent) res.status(404).end();
+    });
+  });
   app.use('/public', express.static(path.join(process.cwd(), 'public')));
   const viewerDir = path.join(process.cwd(), 'public', 'viewer');
   // Avoid 301 /viewer ↔ /viewer/ loops behind some proxies; serve index without redirects.

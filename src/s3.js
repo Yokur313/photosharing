@@ -51,6 +51,15 @@ export function getS3() {
       // makes multipart uploads demand per-part checksums. Only send checksums when an operation requires them.
       requestChecksumCalculation: 'WHEN_REQUIRED',
       responseChecksumValidation: 'WHEN_REQUIRED',
+      // Without limits a stalled bucket call waits forever and holds one of the pool's 50 sockets.
+      // connectionTimeout/requestTimeout cover connecting and waiting for response headers; socketTimeout
+      // destroys a response body nobody has read for 2 minutes, so a leaked stream frees its socket.
+      requestHandler: {
+        connectionTimeout: 10_000,
+        requestTimeout: 120_000,
+        throwOnRequestTimeout: true,
+        socketTimeout: 120_000,
+      },
       credentials: {
         accessKeyId: process.env.PROD_S3_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY_ID || '',
         secretAccessKey: process.env.PROD_S3_SECRET_ACCESS_KEY || process.env.S3_SECRET_ACCESS_KEY || '',
