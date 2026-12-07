@@ -16,6 +16,7 @@
     "@aws-sdk/s3-request-presigner": "^3.637.0",
     "archiver": "^6.0.2",
     "bcryptjs": "^2.4.3",
+    "client-zip": "^2.6.0",
     "cookie-parser": "^1.4.6",
     "cors": "^2.8.5",
     "dayjs": "^1.11.13",
